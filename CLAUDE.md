@@ -35,6 +35,14 @@ The core rule across all five: never invent a citation. Verify every authority w
 Hunter tools, or mark it [VERIFY]. The suite is also published as a Claude Code plugin from this
 repo (`.claude-plugin/marketplace.json`). See `ADVOCATE-SUITE.md` for install steps.
 
+## UI and design work
+
+`.claude/skills/ui-ux-pro-max` (from nextlevelbuilder/ui-ux-pro-max-skill, MIT) gives UI/UX guidance:
+styles, colour palettes, fonts, UX and accessibility rules, and React and Tailwind advice. Use it when
+you change how the app looks or behaves. Its search tool needs only Python 3, for example
+`python3 .claude/skills/ui-ux-pro-max/scripts/search.py "chat input focus" --domain ux`. It is not
+part of the advocate-suite plugin.
+
 ## How to work: Fable mode (always on)
 
 Every model that works in this repo (Opus, Sonnet or Haiku) follows the Fable-mode method. The full
