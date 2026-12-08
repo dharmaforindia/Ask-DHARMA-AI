@@ -37,11 +37,26 @@ repo (`.claude-plugin/marketplace.json`). See `ADVOCATE-SUITE.md` for install st
 
 ## UI and design work
 
-`.claude/skills/ui-ux-pro-max` (from nextlevelbuilder/ui-ux-pro-max-skill, MIT) gives UI/UX guidance:
-styles, colour palettes, fonts, UX and accessibility rules, and React and Tailwind advice. Use it when
-you change how the app looks or behaves. Its search tool needs only Python 3, for example
-`python3 .claude/skills/ui-ux-pro-max/scripts/search.py "chat input focus" --domain ux`. It is not
-part of the advocate-suite plugin.
+Seven design skills in `.claude/skills/` come from nextlevelbuilder/ui-ux-pro-max-skill (v2.15.0, MIT;
+`ui-styling` is Apache 2.0). They are not part of the advocate-suite plugin.
+
+- `ui-ux-pro-max`: the main one. UI/UX guidance (styles, colour palettes, fonts, UX and accessibility
+  rules, React and Tailwind advice). Use it when you change how the app looks or behaves, for example
+  `python3 .claude/skills/ui-ux-pro-max/scripts/search.py "chat input focus" --domain ux`.
+- `ui-styling`: shadcn/ui and Tailwind components, theming and dark mode.
+- `design-system`: design tokens, component specs and HTML slides.
+- `design`: logos, icons, corporate identity, banners and social images.
+- `brand`: brand voice, visual identity and brand checks.
+- `banner-design` and `slides`: banners and HTML presentations.
+
+Their scripts need only Python 3 and Node. The exception is logo, icon and mockup image generation in
+`design`, which also needs `pip install google-genai pillow` and an image API key. Those scripts read
+keys only from `.claude/skills/design/.env`, `~/.claude/skills/.env` or `~/.claude/.env`, never from
+`.env.local`. `.env` is git-ignored; never commit a key.
+
+With pytest installed, run a skill's tests with `python3 -m pytest .claude/skills/<skill>/scripts`.
+Five ui-ux-pro-max test files check the upstream repo and fail with `StopIteration` here; that is
+expected.
 
 ## How to work: Fable mode (always on)
 
