@@ -35,6 +35,29 @@ The core rule across all five: never invent a citation. Verify every authority w
 Hunter tools, or mark it [VERIFY]. The suite is also published as a Claude Code plugin from this
 repo (`.claude-plugin/marketplace.json`). See `ADVOCATE-SUITE.md` for install steps.
 
+## UI and design work
+
+Seven design skills in `.claude/skills/` come from nextlevelbuilder/ui-ux-pro-max-skill (v2.15.0, MIT;
+`ui-styling` is Apache 2.0). They are not part of the advocate-suite plugin.
+
+- `ui-ux-pro-max`: the main one. UI/UX guidance (styles, colour palettes, fonts, UX and accessibility
+  rules, React and Tailwind advice). Use it when you change how the app looks or behaves, for example
+  `python3 .claude/skills/ui-ux-pro-max/scripts/search.py "chat input focus" --domain ux`.
+- `ui-styling`: shadcn/ui and Tailwind components, theming and dark mode.
+- `design-system`: design tokens, component specs and HTML slides.
+- `design`: logos, icons, corporate identity, banners and social images.
+- `brand`: brand voice, visual identity and brand checks.
+- `banner-design` and `slides`: banners and HTML presentations.
+
+Their scripts need only Python 3 and Node. The exception is logo, icon and mockup image generation in
+`design`, which also needs `pip install google-genai pillow` and an image API key. Those scripts read
+keys only from `.claude/skills/design/.env`, `~/.claude/skills/.env` or `~/.claude/.env`, never from
+`.env.local`. `.env` is git-ignored; never commit a key.
+
+With pytest installed, run a skill's tests with `python3 -m pytest .claude/skills/<skill>/scripts`.
+Five ui-ux-pro-max test files check the upstream repo and fail with `StopIteration` here; that is
+expected.
+
 ## How to work: Fable mode (always on)
 
 Every model that works in this repo (Opus, Sonnet or Haiku) follows the Fable-mode method. The full
