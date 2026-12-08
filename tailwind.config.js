@@ -2,7 +2,11 @@
 export default {
   content: [
     "./index.html",
-    "./**/*.{js,ts,jsx,tsx}",
+    // List the source folders explicitly: a "./**" pattern also scans node_modules, which
+    // slows every build and can pull in class names from packages.
+    "./*.{ts,tsx}",
+    "./components/**/*.{ts,tsx}",
+    "./services/**/*.{ts,tsx}",
   ],
   darkMode: 'class',
   theme: {

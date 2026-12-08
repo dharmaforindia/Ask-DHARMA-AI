@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Message, Sender, ChatSession, Language, Attachment } from '../types';
-import { sendLegalQuery, transcribeAudio, generateSpeech } from '../services/geminiService';
-import { fileToAttachment } from '../services/fileUpload';
+import { sendLegalQuery, transcribeAudio, generateSpeech, FILE_TOO_LARGE_MESSAGE } from '../services/geminiService';
+import { fileToAttachment, isTooLargeToSend, attachmentBytes, MAX_ATTACHMENT_BYTES } from '../services/fileUpload';
 import { Document, Packer, Paragraph, TextRun, HeadingLevel, AlignmentType } from "docx";
 import DharmaLogo from './DharmaLogo';
 
@@ -95,7 +95,12 @@ const renderFormattedMessage = (text: string, sender: Sender) => {
            if (trimmed.includes('---')) return null; // Skip separator lines
            
            return (
-              <div key={i} className="grid grid-cols-3 gap-2 bg-gray-100 dark:bg-gray-800 p-2 rounded text-xs overflow-x-auto">
+              <div
+                 key={i}
+                 className="grid gap-2 bg-gray-100 dark:bg-gray-800 p-2 rounded text-xs overflow-x-auto"
+                 // One column per cell, so tables with 2 or 5 columns line up too.
+                 style={{ gridTemplateColumns: `repeat(${Math.max(cells.length, 1)}, minmax(80px, 1fr))` }}
+              >
                  {cells.map((cell, idx) => (
                     <div key={idx} className="font-medium text-gray-800 dark:text-gray-200 truncate min-w-[80px]">
                        {cell.trim()}
@@ -116,7 +121,7 @@ const renderFormattedMessage = (text: string, sender: Sender) => {
   );
 };
 
-const ChatInterface: React.FC<Props> = ({ session, onUpdateSession, language, userName }) => {
+const ChatInterface: React.FC<Props> = ({ session, onUpdateSession, language }) => {
   // We keep a local state for messages to render UI quickly, but we sync it with props
   const [messages, setMessages] = useState<Message[]>(session.messages);
   
@@ -130,6 +135,8 @@ const ChatInterface: React.FC<Props> = ({ session, onUpdateSession, language, us
 
   // Attachment State
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  // Shown above the input when a picked file is too large to send.
+  const [fileError, setFileError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Audio Recording State
@@ -396,11 +403,23 @@ const ChatInterface: React.FC<Props> = ({ session, onUpdateSession, language, us
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files) {
       const files = Array.from(e.target.files);
+      setFileError(null);
+      const refuse = (file: File) => setFileError(`"${file.name}" can't be attached. ${FILE_TOO_LARGE_MESSAGE}`);
 
       files.forEach((file: File) => {
+        if (isTooLargeToSend(file)) {
+          refuse(file);
+          return;
+        }
         // Photos are shrunk first so they fit the server's request size limit.
         fileToAttachment(file)
-          .then(attachment => setAttachments(prev => [...prev, attachment]))
+          .then(attachment => {
+            if (attachmentBytes(attachment) > MAX_ATTACHMENT_BYTES) {
+              refuse(file);
+              return;
+            }
+            setAttachments(prev => [...prev, attachment]);
+          })
           .catch(err => console.error("Could not read file", err));
       });
       
@@ -410,6 +429,7 @@ const ChatInterface: React.FC<Props> = ({ session, onUpdateSession, language, us
   };
 
   const removeAttachment = (index: number) => {
+    setFileError(null);
     setAttachments(prev => prev.filter((_, i) => i !== index));
   };
 
@@ -833,6 +853,13 @@ const ChatInterface: React.FC<Props> = ({ session, onUpdateSession, language, us
       {/* Input Area */}
       <div className="p-2 md:p-4 bg-white dark:bg-neutral-900 border-t border-gray-200 dark:border-neutral-800 shrink-0 transition-colors duration-300">
         <div className="max-w-3xl mx-auto">
+          {fileError && (
+            <div className="flex items-start justify-between gap-2 mb-2 text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-900/20 border border-red-100 dark:border-red-900/30 rounded-lg p-2">
+              <span>{fileError}</span>
+              <button onClick={() => setFileError(null)} className="shrink-0 font-bold" aria-label="Dismiss">✕</button>
+            </div>
+          )}
+
           {/* Attachment Preview Area */}
           {attachments.length > 0 && (
             <div className="flex gap-2 mb-2 overflow-x-auto pb-1">
@@ -896,7 +923,7 @@ const ChatInterface: React.FC<Props> = ({ session, onUpdateSession, language, us
                   </button>
                )}
                
-               {input.trim() && (
+               {(input.trim() || attachments.length > 0) && (
                  <button 
                    onClick={handleSendSafe}
                    disabled={loading}

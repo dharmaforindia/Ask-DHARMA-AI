@@ -40,7 +40,7 @@ SPECIFIC KNOWLEDGE BASE - IP PROTECTION FOR AI & SOFTWARE IN INDIA:
 | Source Code | Copyright | Easy |
 | Model Weights | Trade Secret / Contract Law | Moderate |
 | Unique Algorithm | Patent (if "Technical Effect" shown) | High |
-| Training Dataset | Database Right / Copyright | Moderate |
+| Training Dataset | Copyright as a compilation (India has no separate database right) / Contract | Moderate |
 `;
 
 const MODELS = {
