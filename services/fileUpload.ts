@@ -43,10 +43,23 @@ async function shrinkImage(file: File): Promise<Blob | null> {
   }
 }
 
+// The largest file that fits in one request once it is base64-encoded (which adds a third)
+// together with the question and some chat history.
+export const MAX_ATTACHMENT_BYTES = 3_000_000;
+
+const isShrinkablePhoto = (file: File) =>
+  file.type.startsWith('image/') && file.type !== 'image/gif' && file.type !== 'image/svg+xml';
+
+// True when a file can't be sent even after photos are shrunk. Checked before the file is read,
+// so a large video isn't loaded into memory only to be refused when the user presses Send.
+export const isTooLargeToSend = (file: File) => !isShrinkablePhoto(file) && file.size > MAX_ATTACHMENT_BYTES;
+
+// Size of the file an attachment holds, from its base64 text.
+export const attachmentBytes = (attachment: Attachment) => Math.floor((attachment.data.length * 3) / 4);
+
 // Reads a file the user picked, shrinking photos first.
 export async function fileToAttachment(file: File): Promise<Attachment> {
-  const isPhoto = file.type.startsWith('image/') && file.type !== 'image/gif' && file.type !== 'image/svg+xml';
-  if (isPhoto) {
+  if (isShrinkablePhoto(file)) {
     try {
       const smaller = await shrinkImage(file);
       if (smaller) {

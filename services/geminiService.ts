@@ -194,8 +194,54 @@ function encode(bytes: Uint8Array) {
   return btoa(binary);
 }
 
+// Gemini Live expects 16 kHz audio from the microphone.
+export const LIVE_INPUT_SAMPLE_RATE = 16000;
+
+// Turns microphone audio at the device's own rate (usually 44.1 or 48 kHz) into 16 kHz audio.
+// The browser can't do it for us everywhere: Firefox refuses to connect a microphone to an
+// AudioContext whose rate differs from the device's, so the context must run at the device's
+// rate and the audio is converted here. Each output sample is the average of the input samples
+// it covers, which also filters out most of the sound above 8 kHz that would otherwise alias.
+// It keeps its place between chunks, so the stream has no gaps or clicks at chunk boundaries.
+export class Downsampler {
+  private readonly ratio: number;
+  private sum = 0;
+  private count = 0;
+  // Input samples consumed so far, and the input position where the next output sample ends.
+  private consumed = 0;
+  private nextBoundary: number;
+
+  constructor(inputRate: number, readonly outputRate: number = LIVE_INPUT_SAMPLE_RATE) {
+    this.ratio = inputRate / outputRate;
+    this.nextBoundary = this.ratio;
+  }
+
+  process(input: Float32Array): Float32Array {
+    // At or below the target rate there is nothing to remove; the caller sends the audio as is.
+    if (this.ratio <= 1) return input;
+
+    const output = new Float32Array(Math.ceil(input.length / this.ratio) + 1);
+    let written = 0;
+    for (let i = 0; i < input.length; i++) {
+      this.sum += input[i];
+      this.count++;
+      this.consumed++;
+      if (this.consumed >= this.nextBoundary) {
+        output[written++] = this.sum / this.count;
+        this.sum = 0;
+        this.count = 0;
+        this.nextBoundary += this.ratio;
+      }
+    }
+    return output.subarray(0, written);
+  }
+}
+
 // Float32 (Mic) -> Int16 -> Base64 (Model Input)
-export function createPcmBlob(data: Float32Array): { data: string, mimeType: string } {
+export function createPcmBlob(
+  data: Float32Array,
+  sampleRate: number = LIVE_INPUT_SAMPLE_RATE
+): { data: string, mimeType: string } {
   const l = data.length;
   const int16 = new Int16Array(l);
   for (let i = 0; i < l; i++) {
@@ -205,7 +251,7 @@ export function createPcmBlob(data: Float32Array): { data: string, mimeType: str
   }
   return {
     data: encode(new Uint8Array(int16.buffer)),
-    mimeType: 'audio/pcm;rate=16000',
+    mimeType: `audio/pcm;rate=${sampleRate}`,
   };
 }
 
@@ -315,9 +361,11 @@ export const connectLiveDharma = async (
   });
 
   return {
-    sendAudioChunk: (data: Float32Array) => {
+    // `sampleRate` is the rate of `data`: 16 kHz, unless the microphone itself is slower.
+    sendAudioChunk: (data: Float32Array, sampleRate: number = LIVE_INPUT_SAMPLE_RATE) => {
+      if (data.length === 0) return;
       try {
-        session.sendRealtimeInput({ media: createPcmBlob(data) });
+        session.sendRealtimeInput({ media: createPcmBlob(data, sampleRate) });
       } catch (err) {
         console.error("DHARMA Live send error", err);
       }

@@ -1,16 +1,42 @@
 import React, { useEffect, useState, useRef } from 'react';
-import { connectLiveDharma, pcmToAudioBuffer } from '../services/geminiService';
+import { connectLiveDharma, pcmToAudioBuffer, Downsampler } from '../services/geminiService';
 import { Language } from '../types';
 
 interface Props {
   language: Language;
 }
 
+const getAudioContextClass = (): typeof AudioContext | undefined =>
+  window.AudioContext || (window as any).webkitAudioContext;
+
+// Voice mode needs microphone access and the Web Audio API. Very old browsers, and pages
+// opened over plain http (where browsers hide the microphone), have neither.
+const isVoiceSupported = () =>
+  typeof window !== 'undefined' &&
+  !!getAudioContextClass() &&
+  !!navigator.mediaDevices?.getUserMedia;
+
+// Turns a failure into a message the user can act on.
+const describeStartError = (err: unknown): string => {
+  const name = (err as { name?: string } | null)?.name;
+  if (name === 'NotAllowedError' || name === 'SecurityError') {
+    return "Microphone access was blocked. Allow the microphone for this site in your browser's settings, then try again.";
+  }
+  if (name === 'NotFoundError' || name === 'OverconstrainedError') {
+    return "No microphone was found. Connect a microphone and try again.";
+  }
+  if (name === 'NotReadableError') {
+    return "The microphone is being used by another app. Close it and try again.";
+  }
+  return "Could not connect to DHARMA Live. Please try again.";
+};
+
 const LiveVoiceInterface: React.FC<Props> = ({ language }) => {
   const [isActive, setIsActive] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
   const [status, setStatus] = useState("Ready to Connect");
   const [error, setError] = useState<string | null>(null);
+  const voiceSupported = isVoiceSupported();
 
   // Read by the animation loop, which would otherwise see a stale `isActive`.
   const isActiveRef = useRef(false);
@@ -19,8 +45,8 @@ const LiveVoiceInterface: React.FC<Props> = ({ language }) => {
   const attemptRef = useRef(0);
 
   // Audio Contexts
-  // We separate Input (16kHz for Gemini) and Output (24kHz for Playback) 
-  // to avoid sample rate mismatch issues and simplify processing.
+  // Input runs at the microphone's own rate (Firefox refuses any other) and is converted to
+  // 16 kHz for Gemini. Output runs at 24 kHz, the rate of Gemini's voice.
   const inputContextRef = useRef<AudioContext | null>(null);
   const outputContextRef = useRef<AudioContext | null>(null);
   // The microphone stream. Closing the AudioContext does not turn the mic off;
@@ -32,7 +58,7 @@ const LiveVoiceInterface: React.FC<Props> = ({ language }) => {
   const audioQueueRef = useRef<AudioBufferSourceNode[]>([]);
   
   // Connection Refs
-  const sendAudioRef = useRef<((data: Float32Array) => void) | null>(null);
+  const sendAudioRef = useRef<((data: Float32Array, sampleRate: number) => void) | null>(null);
   const disconnectRef = useRef<(() => void) | null>(null);
   
   // Visualization
@@ -73,7 +99,6 @@ const LiveVoiceInterface: React.FC<Props> = ({ language }) => {
       const isDark = document.documentElement.classList.contains('dark');
       const barColor = isDark ? '255, 255, 255' : '0, 0, 0';
 
-      const barWidth = (width / bufferLength) * 2.5;
       let barHeight;
       let x = 0;
 
@@ -105,9 +130,13 @@ const LiveVoiceInterface: React.FC<Props> = ({ language }) => {
     setStatus("Initialize Audio...");
 
     try {
-      // 1. Setup Input Context (16kHz required by Gemini Live)
-      const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
-      const inputCtx = new AudioContextClass({ sampleRate: 16000 });
+      // 1. Setup Input Context at the device's own rate. Asking for 16 kHz here breaks
+      // Firefox, which cannot connect a microphone to a context with a different rate.
+      const AudioContextClass = getAudioContextClass();
+      if (!AudioContextClass || !navigator.mediaDevices?.getUserMedia) {
+        throw new Error("Voice mode is not supported in this browser");
+      }
+      const inputCtx = new AudioContextClass();
       inputContextRef.current = inputCtx;
 
       // 2. Setup Output Context (24kHz standard for Gemini Voice 'Kore')
@@ -133,12 +162,14 @@ const LiveVoiceInterface: React.FC<Props> = ({ language }) => {
       source.connect(analyser); // Connect source to analyser
 
       // 5. Processor for sending data
-      // Buffer size 4096 gives ~0.25s latency chunk at 16kHz
+      // Buffer size 4096 gives chunks of about 0.1 s at 44.1 or 48 kHz.
+      const downsampler = new Downsampler(inputCtx.sampleRate);
+      const sendRate = Math.min(inputCtx.sampleRate, downsampler.outputRate);
       const processor = inputCtx.createScriptProcessor(4096, 1, 1);
       processor.onaudioprocess = (e) => {
         if (!sendAudioRef.current) return;
         const inputData = e.inputBuffer.getChannelData(0);
-        sendAudioRef.current(inputData);
+        sendAudioRef.current(downsampler.process(inputData), sendRate);
       };
       
       // Connect graph: Source -> Analyser -> Processor -> Destination
@@ -191,7 +222,7 @@ const LiveVoiceInterface: React.FC<Props> = ({ language }) => {
           onClose: () => {
             stopSession();
           },
-          onError: (err) => {
+          onError: () => {
             setError("Connection Error");
             stopSession();
           }
@@ -221,7 +252,7 @@ const LiveVoiceInterface: React.FC<Props> = ({ language }) => {
       // Already stopped (cancelled, or onError has shown its own message).
       if (attempt !== attemptRef.current) return;
       stopSession();
-      setError("Microphone access failed or Connection rejected.");
+      setError(describeStartError(err));
       setStatus("Error");
     }
   };
@@ -301,10 +332,16 @@ const LiveVoiceInterface: React.FC<Props> = ({ language }) => {
 
          <div className="text-lg md:text-xl font-mono text-blue-600 dark:text-blue-400 min-h-[1.5rem]">{status}</div>
          {error && <div className="text-red-500 text-sm">{error}</div>}
+         {!voiceSupported && (
+           <div className="text-red-500 text-sm">
+             Voice mode isn't available in this browser. Please use a recent version of Chrome, Edge, Firefox or Safari, or type your question in Chat.
+           </div>
+         )}
 
          <button
            onClick={isActive || isConnecting ? stopSession : startSession}
-           className={`w-full md:w-auto px-6 md:px-8 py-3 md:py-4 rounded-full font-bold text-base md:text-lg tracking-wider transition-all transform hover:scale-105 active:scale-95 ${
+           disabled={!voiceSupported}
+           className={`w-full md:w-auto px-6 md:px-8 py-3 md:py-4 rounded-full font-bold text-base md:text-lg tracking-wider transition-all transform hover:scale-105 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:scale-100 ${
              isActive 
                ? 'bg-red-600 hover:bg-red-700 text-white shadow-[0_0_20px_rgba(220,38,38,0.5)]' 
                : 'bg-black dark:bg-white hover:bg-gray-800 dark:hover:bg-gray-200 text-white dark:text-black shadow-[0_0_20px_rgba(0,0,0,0.1)] dark:shadow-[0_0_20px_rgba(255,255,255,0.3)]'

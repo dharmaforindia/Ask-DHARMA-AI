@@ -1,9 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { APP_NAME, LANGUAGES } from '../constants';
 import { Language } from '../types';
 import DharmaLogo from './DharmaLogo';
 import { auth, googleProvider, saveFirebaseConfig, resetFirebaseConfig, firebaseConfig } from '../services/firebase';
-import { signInWithPopup, User } from 'firebase/auth';
+import { signInWithPopup } from 'firebase/auth';
 
 interface Props {
   onLogin: (type: 'guest' | 'user' | 'demo', user?: any) => void;
@@ -21,6 +21,11 @@ const AuthScreen: React.FC<Props> = ({ onLogin, selectedLanguage, onLanguageChan
   
   // Detect if Firebase is actually configured or using placeholders
   const isFirebaseConfigured = firebaseConfig.apiKey && !firebaseConfig.apiKey.includes("YOUR_");
+
+  // The Firebase setup panel is for the developer, not for visitors. It shows during
+  // `npm run dev`, or on the live site when the address ends in ?setup.
+  const showDeveloperSetup =
+    !!(import.meta as any).env?.DEV || new URLSearchParams(window.location.search).has('setup');
 
   const handleGoogleLogin = async () => {
     if (!isFirebaseConfigured || !auth || !googleProvider) {
@@ -61,10 +66,6 @@ const AuthScreen: React.FC<Props> = ({ onLogin, selectedLanguage, onLanguageChan
       uid: "demo-123"
     };
     onLogin('demo', demoUser);
-  };
-
-  const handleGuestLogin = () => {
-    onLogin('guest');
   };
 
   const handleSaveConfig = () => {
@@ -147,11 +148,12 @@ const AuthScreen: React.FC<Props> = ({ onLogin, selectedLanguage, onLanguageChan
           <div className="mb-6 bg-gray-50 dark:bg-neutral-950 p-4 rounded-xl border border-gray-200 dark:border-neutral-800 transition-colors">
              <label className="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-3 text-center">Select Language</label>
              <div className="grid grid-cols-5 gap-2">
-                {LANGUAGES.slice(0, 5).map(lang => (
+                {LANGUAGES.map(lang => (
                    <button 
                      key={lang}
                      onClick={() => onLanguageChange(lang)}
-                     className={`text-[10px] md:text-xs py-1.5 rounded transition-colors ${selectedLanguage === lang ? 'bg-black dark:bg-white text-white dark:text-black font-bold' : 'bg-white dark:bg-neutral-800 text-gray-600 dark:text-gray-400 hover:text-black dark:hover:text-white border border-gray-200 dark:border-neutral-700'}`}
+                     title={lang}
+                     className={`text-[10px] md:text-xs py-1.5 px-0.5 truncate rounded transition-colors ${selectedLanguage === lang ? 'bg-black dark:bg-white text-white dark:text-black font-bold' : 'bg-white dark:bg-neutral-800 text-gray-600 dark:text-gray-400 hover:text-black dark:hover:text-white border border-gray-200 dark:border-neutral-700'}`}
                    >
                      {lang}
                    </button>
@@ -181,6 +183,7 @@ const AuthScreen: React.FC<Props> = ({ onLogin, selectedLanguage, onLanguageChan
                      <path strokeLinecap="round" strokeLinejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" />
                    </svg>
                 </button>
+                {showDeveloperSetup && (
                 <div className="text-center">
                    <p className="text-[10px] text-gray-400 mb-1">Developer?</p>
                    <button 
@@ -190,6 +193,7 @@ const AuthScreen: React.FC<Props> = ({ onLogin, selectedLanguage, onLanguageChan
                       Setup Firebase Keys
                    </button>
                 </div>
+                )}
               </>
             ) : (
               <>

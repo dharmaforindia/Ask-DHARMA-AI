@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { APP_NAME, LANGUAGES } from './constants';
 import { AppMode, LegalCategory, Language, ChatSession, RetentionPeriod, Sender, Message } from './types';
 import LegalCategorySelector from './components/LegalCategorySelector';
@@ -8,13 +8,53 @@ import LiveVoiceInterface from './components/LiveVoiceInterface';
 import AuthScreen from './components/AuthScreen';
 import DharmaLogo from './components/DharmaLogo';
 import { auth } from './services/firebase';
-import { onAuthStateChanged, signOut, User } from 'firebase/auth';
+import { onAuthStateChanged, signOut } from 'firebase/auth';
+
+const DAY_MS = 1000 * 60 * 60 * 24;
+
+// Saved chats are kept per account, so on a shared computer one Google account's legal
+// questions are not shown to the next person who signs in. Demo and guest use share one list,
+// which is also where chats from before this change were saved.
+const SHARED_HISTORY_KEY = 'dharma_sessions';
+const historyKeyFor = (uid?: string | null) => (uid ? `${SHARED_HISTORY_KEY}_${uid}` : SHARED_HISTORY_KEY);
+
+const readRetention = (): RetentionPeriod =>
+  (localStorage.getItem('dharma_retention') as RetentionPeriod) || '30d';
+
+// A chat counts from its last message, not from when it was started, so a chat in use is
+// never removed for being old.
+const lastActivity = (s: ChatSession) =>
+  s.messages.reduce((latest, m) => Math.max(latest, m.timestamp || 0), s.timestamp);
+
+const isExpired = (s: ChatSession, retention: RetentionPeriod, now: number) => {
+  if (retention === 'none') return false; // Nothing is saved, so nothing expires.
+  const limitDays = retention === '7d' ? 7 : 30;
+  return now - lastActivity(s) > limitDays * DAY_MS;
+};
+
+const loadSessions = (key: string): ChatSession[] => {
+  const retention = readRetention();
+  if (retention === 'none') return [];
+  try {
+    const saved = localStorage.getItem(key);
+    if (!saved) return [];
+    const parsed: ChatSession[] = JSON.parse(saved);
+    const now = Date.now();
+    return Array.isArray(parsed) ? parsed.filter(s => !isExpired(s, retention, now)) : [];
+  } catch (e) {
+    console.error("Failed to read saved chats", e);
+    return [];
+  }
+};
 
 const App: React.FC = () => {
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [userType, setUserType] = useState<'guest' | 'user' | 'demo' | null>(null);
   const [userName, setUserName] = useState<string>('');
   const [userPhoto, setUserPhoto] = useState<string | null>(null);
+  // Where this account's chats are saved. null while logged out, so nothing is saved then.
+  const [historyKey, setHistoryKey] = useState<string | null>(null);
+  const historyKeyRef = useRef<string | null>(null);
   const [language, setLanguage] = useState<Language>('English');
   
   const [mode, setMode] = useState<AppMode>(AppMode.Chat);
@@ -46,6 +86,7 @@ const App: React.FC = () => {
         setUserType('user');
         setUserName(user.displayName || 'User');
         setUserPhoto(user.photoURL);
+        openHistory(historyKeyFor(user.uid));
       } else {
         // No Firebase User
         // If we were previously logged in as a 'user', we should log out.
@@ -55,6 +96,7 @@ const App: React.FC = () => {
               setIsLoggedIn(false);
               setUserName('');
               setUserPhoto(null);
+              closeHistory();
               return null;
            }
            return prevType;
@@ -80,28 +122,30 @@ const App: React.FC = () => {
   };
 
   // --- Session & History Management ---
-  const [retentionPeriod, setRetentionPeriod] = useState<RetentionPeriod>(() => {
-    if (typeof window !== 'undefined') {
-       return (localStorage.getItem('dharma_retention') as RetentionPeriod) || '30d';
-    }
-    return '30d';
-  });
+  const [retentionPeriod, setRetentionPeriod] = useState<RetentionPeriod>(readRetention);
 
-  const [sessions, setSessions] = useState<ChatSession[]>(() => {
-    if (typeof window !== 'undefined') {
-       const saved = localStorage.getItem('dharma_sessions');
-       if (saved) {
-         try {
-           return JSON.parse(saved);
-         } catch(e) {
-           console.error("Failed to parse sessions", e);
-         }
-       }
-    }
-    return [];
-  });
+  // Chats are loaded when someone logs in (see openHistory), from their own saved list.
+  const [sessions, setSessions] = useState<ChatSession[]>([]);
 
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
+
+  // Show the saved chats for this account. Called on every login, including when Firebase
+  // restores a Google sign-in after a reload.
+  function openHistory(key: string) {
+    if (historyKeyRef.current === key) return; // Already showing this account's chats.
+    historyKeyRef.current = key;
+    setHistoryKey(key);
+    setSessions(loadSessions(key));
+    setCurrentSessionId(null);
+  }
+
+  // Hide the chats on logout. They stay saved for this account's next login.
+  function closeHistory() {
+    historyKeyRef.current = null;
+    setHistoryKey(null);
+    setSessions([]);
+    setCurrentSessionId(null);
+  }
 
   // Helper to create a welcome message
   const createWelcomeMessage = (name: string): Message => ({
@@ -122,7 +166,7 @@ Based on current Indian IP standards, I can guide you on:
 Copyright for Source Code (Easy difficulty)
 Trade Secrets for Model Weights (Moderate difficulty)
 Patents for Unique Algorithms (High difficulty, requires technical effect)
-Database Rights for Training Datasets (Moderate difficulty)
+Copyright in Training Datasets as compilations (Moderate difficulty)
 
 How can I assist you today?`;
      }
@@ -161,6 +205,8 @@ How can I assist you today?`;
     } else if (isLoggedIn && sessions.length > 0 && !currentSessionId) {
       setCurrentSessionId(sessions[sessions.length - 1].id);
     }
+    // Runs only when someone logs in or the number of chats changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isLoggedIn, sessions.length]);
 
   // Persist Retention
@@ -168,23 +214,28 @@ How can I assist you today?`;
     localStorage.setItem('dharma_retention', retentionPeriod);
   }, [retentionPeriod]);
 
-  // Cleanup & Persist Sessions based on Retention
+  // When the retention period gets shorter, remove the chats that are now too old from the
+  // list too, not only from storage. The open chat always stays.
   useEffect(() => {
+    const now = Date.now();
+    setSessions(prev => {
+      const kept = prev.filter(s => s.id === currentSessionId || !isExpired(s, retentionPeriod, now));
+      return kept.length === prev.length ? prev : kept;
+    });
+  }, [retentionPeriod, currentSessionId]);
+
+  // Persist Sessions based on Retention
+  useEffect(() => {
+    if (!historyKey) return; // Logged out: nothing to save, and the saved chats must stay.
+
     if (retentionPeriod === 'none') {
        // If no save, we don't save to localStorage, but we keep in memory
-       localStorage.removeItem('dharma_sessions');
+       localStorage.removeItem(historyKey);
        return;
     }
 
     const now = Date.now();
-    const daysInMillis = 1000 * 60 * 60 * 24;
-    const limit = retentionPeriod === '7d' ? 7 : 30;
-    
-    // Filter expired sessions
-    const validSessions = sessions.filter(s => {
-      const ageDays = (now - s.timestamp) / daysInMillis;
-      return ageDays <= limit;
-    });
+    const validSessions = sessions.filter(s => !isExpired(s, retentionPeriod, now));
 
     // Never save file contents. Uploaded files can be many megabytes (localStorage holds
     // about 5 MB in total), and they are often private legal documents. Only the file name
@@ -199,12 +250,12 @@ How can I assist you today?`;
     }));
 
     try {
-      localStorage.setItem('dharma_sessions', JSON.stringify(sessionsToSave));
+      localStorage.setItem(historyKey, JSON.stringify(sessionsToSave));
     } catch (e) {
       // Storage full or blocked (for example in private browsing). Chats stay in memory.
       console.error("Could not save chat history", e);
     }
-  }, [sessions, retentionPeriod]);
+  }, [sessions, retentionPeriod, historyKey]);
 
 
   // Session Handlers
@@ -221,7 +272,8 @@ How can I assist you today?`;
        setUserName('Guest');
        setUserPhoto(null);
     }
-    
+
+    openHistory(historyKeyFor(type === 'user' ? user?.uid : null));
     setIsLoggedIn(true);
   };
 
@@ -239,8 +291,8 @@ How can I assist you today?`;
     setUserType(null);
     setUserName('');
     setUserPhoto(null);
-    setSessions([]); // Clear local session state on logout
-    setCurrentSessionId(null);
+    // Hide the chats from the screen; they stay saved for the next login on this account.
+    closeHistory();
   };
 
   const handleCategorySelect = (category: LegalCategory) => {
@@ -425,7 +477,7 @@ How can I assist you today?`;
       {/* Main Layout */}
       <div className="flex-1 flex overflow-hidden relative">
         {/* Desktop Sidebar */}
-        <aside className={`w-80 border-r border-gray-200 dark:border-neutral-800 bg-gray-50 dark:bg-black hidden md:block p-4 transition-colors duration-300 ${mode !== AppMode.Chat ? 'hidden' : ''}`}>
+        <aside className={`w-80 border-r border-gray-200 dark:border-neutral-800 bg-gray-50 dark:bg-black hidden p-4 transition-colors duration-300 ${mode === AppMode.Chat ? 'md:block' : ''}`}>
            <LegalCategorySelector 
              selectedCategoryId={getCurrentSession()?.category?.id || null}
              onSelectCategory={handleCategorySelect}
