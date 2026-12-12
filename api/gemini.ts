@@ -7,7 +7,7 @@
 //
 // This file is deliberately self-contained (it imports only npm packages), so Vercel can
 // deploy it without resolving local TypeScript imports.
-import { GoogleGenAI, Modality } from "@google/genai";
+import { GoogleGenAI, Modality, UrlRetrievalStatus } from "@google/genai";
 
 const SYSTEM_INSTRUCTION = `
 You are DHARMA, a world-class expert Indian Legal Advisor. 
@@ -167,7 +167,13 @@ async function chat(body: any): Promise<Response> {
 
   const config: any = { systemInstruction: instruction };
   // Search is needed for case law too, to find judgments.
-  if (useSearch || useCaseLaw) config.tools = [{ googleSearch: {} }];
+  if (useSearch || useCaseLaw) {
+    config.tools = [{ googleSearch: {} }];
+    // URL context lets the model read the full text of public pages (a judgment, a notification,
+    // a link the user pastes) instead of only search snippets. Google lists it for the chat model,
+    // not for the reasoning model, so it is added only without deep reasoning.
+    if (!useReasoning) config.tools.push({ urlContext: {} });
+  }
   if (useReasoning) config.thinkingConfig = { thinkingBudget: 32768 };
 
   const session = createClient().chats.create({
@@ -195,10 +201,18 @@ async function chat(body: any): Promise<Response> {
           for await (const chunk of stream) {
             const text = chunk.text;
             if (text) send(controller, { text });
-            const sources = chunk.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+            const candidate = chunk.candidates?.[0];
+            const sources = candidate?.groundingMetadata?.groundingChunks || [];
             for (const source of sources) {
               const uri = source.web?.uri;
               if (uri && !groundingUrls.includes(uri)) groundingUrls.push(uri);
+            }
+            // Pages read in full through URL context are sources too, when they were retrieved.
+            for (const page of candidate?.urlContextMetadata?.urlMetadata || []) {
+              const uri = page.retrievedUrl;
+              if (uri && page.urlRetrievalStatus === UrlRetrievalStatus.URL_RETRIEVAL_STATUS_SUCCESS && !groundingUrls.includes(uri)) {
+                groundingUrls.push(uri);
+              }
             }
           }
           send(controller, { done: true, groundingUrls });
