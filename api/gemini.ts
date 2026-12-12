@@ -7,7 +7,7 @@
 //
 // This file is deliberately self-contained (it imports only npm packages), so Vercel can
 // deploy it without resolving local TypeScript imports.
-import { GoogleGenAI, Modality, UrlRetrievalStatus } from "@google/genai";
+import { GoogleGenAI, Modality, ThinkingLevel, UrlRetrievalStatus } from "@google/genai";
 
 const SYSTEM_INSTRUCTION = `
 You are DHARMA, a world-class expert Indian Legal Advisor. 
@@ -43,13 +43,18 @@ SPECIFIC KNOWLEDGE BASE - IP PROTECTION FOR AI & SOFTWARE IN INDIA:
 | Training Dataset | Database Right / Copyright | Moderate |
 `;
 
+// Check Google's deprecations page (ai.google.dev/gemini-api/docs/deprecations) before
+// changing these. Replacements below follow its "recommended replacement" column (Dec 2026):
+// gemini-3-pro-preview was shut down on 9 March 2026 -> gemini-3.1-pro-preview;
+// gemini-2.5-flash-preview-tts shuts down on 18 December 2026 -> gemini-3.8-flash-tts;
+// gemini-2.5-flash-native-audio-preview-12-2025 shuts down on 31 March 2027 -> gemini-4-live.
 const MODELS = {
   chat: "gemini-3-flash-preview",
-  reasoning: "gemini-3-pro-preview",
-  analyze: "gemini-3-pro-preview", // Pro is better for OCR and analysis
+  reasoning: "gemini-3.1-pro-preview",
+  analyze: "gemini-3.1-pro-preview", // Pro is better for OCR and analysis
   transcribe: "gemini-3-flash-preview",
-  speech: "gemini-2.5-flash-preview-tts",
-  live: "gemini-2.5-flash-native-audio-preview-12-2025",
+  speech: "gemini-3.8-flash-tts",
+  live: "gemini-4-live",
 };
 
 const VOICE_NAME = "Kore";
@@ -57,6 +62,14 @@ const VOICE_NAME = "Kore";
 const LANGUAGES = [
   "English", "Hindi", "Tamil", "Telugu", "Kannada", "Malayalam", "Marathi", "Bengali", "Gujarati", "Punjabi",
 ];
+
+// BCP-47 codes for voice mode. gemini-4-live conditions its voice on languageCode and defaults to
+// en-US when it is missing, which can give Indian languages an American accent. The older native
+// audio model picked the language by itself. All ten are on the Live API's supported list.
+const LIVE_LANGUAGE_CODES: Record<string, string> = {
+  English: "en-IN", Hindi: "hi", Tamil: "ta", Telugu: "te", Kannada: "kn",
+  Malayalam: "ml", Marathi: "mr", Bengali: "bn", Gujarati: "gu", Punjabi: "pa",
+};
 
 // Input limits. Vercel also rejects request bodies over 4.5 MB.
 const MAX_TEXT_CHARS = 20000;
@@ -174,7 +187,9 @@ async function chat(body: any): Promise<Response> {
     // not for the reasoning model, so it is added only without deep reasoning.
     if (!useReasoning) config.tools.push({ urlContext: {} });
   }
-  if (useReasoning) config.thinkingConfig = { thinkingBudget: 32768 };
+  // Gemini 3 models take a thinking level instead of a token budget. HIGH is the deepest level
+  // gemini-3.1-pro-preview offers, matching the old maximum budget.
+  if (useReasoning) config.thinkingConfig = { thinkingLevel: ThinkingLevel.HIGH };
 
   const session = createClient().chats.create({
     model: useReasoning ? MODELS.reasoning : MODELS.chat,
@@ -257,8 +272,32 @@ async function transcribe(body: any): Promise<Response> {
   return json(200, { text: response.text || "" });
 }
 
-// Returns raw 16-bit PCM audio at 24 kHz. It is streamed rather than sent as one JSON body,
-// because a long answer read aloud can be several megabytes.
+// Gemini 3.8 TTS models return a WAV file (RIFF header + 16-bit PCM) by default, where older
+// TTS models returned headerless PCM. This returns the PCM samples and the sample rate either way.
+function extractPcm(bytes: Buffer): { pcm: Buffer; sampleRate: number } {
+  const isWav = bytes.length >= 12 &&
+    bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WAVE";
+  if (!isWav) return { pcm: bytes, sampleRate: 24000 };
+
+  let sampleRate = 24000;
+  let offset = 12;
+  while (offset + 8 <= bytes.length) {
+    const id = bytes.toString("ascii", offset, offset + 4);
+    const size = bytes.readUInt32LE(offset + 4);
+    const start = offset + 8;
+    if (id === "fmt " && start + 8 <= bytes.length) {
+      sampleRate = bytes.readUInt32LE(start + 4);
+    } else if (id === "data") {
+      // Streamed WAVs can carry a placeholder size, so never read past the end.
+      return { pcm: bytes.subarray(start, Math.min(start + size, bytes.length)), sampleRate };
+    }
+    offset = start + size + (size % 2); // chunks are padded to an even length
+  }
+  return { pcm: Buffer.alloc(0), sampleRate };
+}
+
+// Returns raw 16-bit PCM audio (24 kHz unless x-sample-rate says otherwise). It is streamed
+// rather than sent as one JSON body, because a long answer read aloud can be several megabytes.
 async function speech(body: any): Promise<Response> {
   const text = readText(body.text, "text");
   const response = await createClient().models.generateContent({
@@ -273,7 +312,8 @@ async function speech(body: any): Promise<Response> {
   const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
   if (!base64Audio) return json(502, { error: "No audio was returned." });
 
-  const bytes = Buffer.from(base64Audio, "base64");
+  const { pcm: bytes, sampleRate } = extractPcm(Buffer.from(base64Audio, "base64"));
+  if (bytes.length < 2) return json(502, { error: "No audio was returned." });
   const CHUNK = 256 * 1024;
   return new Response(
     new ReadableStream<Uint8Array>({
@@ -284,7 +324,7 @@ async function speech(body: any): Promise<Response> {
         controller.close();
       },
     }),
-    { headers: { "content-type": "application/octet-stream", "x-sample-rate": "24000", "cache-control": "no-store" } }
+    { headers: { "content-type": "application/octet-stream", "x-sample-rate": String(sampleRate), "cache-control": "no-store" } }
   );
 }
 
@@ -293,7 +333,8 @@ async function speech(body: any): Promise<Response> {
 async function liveToken(body: any): Promise<Response> {
   const language = readLanguage(body.language);
   const now = Date.now();
-  const token = await createClient("v1alpha").authTokens.create({
+  // Google's ephemeral-token guide now uses the v1beta API for both creating and using tokens.
+  const token = await createClient("v1beta").authTokens.create({
     config: {
       uses: 1,
       expireTime: new Date(now + 60 * 60 * 1000).toISOString(), // the consultation can last up to 1 hour
@@ -302,7 +343,10 @@ async function liveToken(body: any): Promise<Response> {
         model: MODELS.live,
         config: {
           responseModalities: [Modality.AUDIO],
-          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICE_NAME } } },
+          speechConfig: {
+            voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICE_NAME } },
+            languageCode: LIVE_LANGUAGE_CODES[language],
+          },
           systemInstruction: `${SYSTEM_INSTRUCTION}\nIMPORTANT: Speak in ${language}. Keep responses legal but concise.`,
         },
       },

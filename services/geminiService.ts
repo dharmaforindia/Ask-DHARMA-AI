@@ -258,8 +258,9 @@ export const connectLiveDharma = async (
   }
   const { token, model } = await tokenResponse.json();
 
-  // Ephemeral tokens only work with the v1alpha Live API.
-  const liveAi = new GoogleGenAI({ apiKey: token, httpOptions: { apiVersion: "v1alpha" } });
+  // Google's ephemeral-token guide uses the v1beta Live API. (SDK 1.52 logs a warning that its
+  // token support is "v1alpha only"; the connection URL follows apiVersion, so v1beta works.)
+  const liveAi = new GoogleGenAI({ apiKey: token, httpOptions: { apiVersion: "v1beta" } });
 
   const sessionPromise = liveAi.live.connect({
     model,
@@ -317,7 +318,8 @@ export const connectLiveDharma = async (
   return {
     sendAudioChunk: (data: Float32Array) => {
       try {
-        session.sendRealtimeInput({ media: createPcmBlob(data) });
+        // `audio` is the current field; `media` is sent as the older mediaChunks field.
+        session.sendRealtimeInput({ audio: createPcmBlob(data) });
       } catch (err) {
         console.error("DHARMA Live send error", err);
       }
