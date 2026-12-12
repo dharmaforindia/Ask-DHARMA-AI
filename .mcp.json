@@ -10,6 +10,18 @@
       "env": {
         "MCP_INDIA_STACK_NO_AUTO_UPDATE": "1"
       }
+    },
+    "playwright": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@playwright/mcp@0.0.87",
+        "--browser",
+        "firefox",
+        "--headless",
+        "--isolated",
+        "--no-webmcp"
+      ]
     }
   }
 }

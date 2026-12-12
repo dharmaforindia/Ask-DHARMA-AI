@@ -54,8 +54,25 @@ See [ADVOCATE-SUITE.md](ADVOCATE-SUITE.md) for the Claude app and other install 
 
 ## Claude Code tools for Indian data
 
-Claude Code sessions in this repository can also use two free open-source tools: the
+Claude Code sessions in this repository can also use three free open-source tools: the
 `bharat-courts` skill (court judgments, case status and cause lists; automated CAPTCHA solving is
-off) and the `india-stack` MCP server (offline GSTIN, PAN, IFSC and other checks). They are not
-part of the deployed site. See the "Claude Code tools for Indian data" section of
+off), the `india-stack` MCP server (offline GSTIN, PAN, IFSC and other checks) and the
+`playwright` MCP server ([microsoft/playwright-mcp](https://github.com/microsoft/playwright-mcp),
+Apache-2.0), a headless Firefox browser for reading live pages such as court sites, gazettes and
+notifications. They are not part of the deployed site. See the "Claude Code tools for Indian data" section of
 [CLAUDE.md](CLAUDE.md) for what each does and how to enable it.
+
+To use the same browser in every Claude Code project on your computer, not only this one, run
+this once in a terminal (Node 20 or later):
+
+```
+npx -y @playwright/mcp@0.0.87 install-browser firefox
+claude mcp add --scope user playwright -- npx -y @playwright/mcp@0.0.87 --browser firefox --headless --isolated --no-webmcp
+```
+
+## Live information in the app
+
+When web search or case-law mode is on, the app's chat uses Gemini's Google Search grounding and,
+on the standard (non deep-reasoning) model, Gemini's URL context tool, so it can read the full
+text of a public judgment, notification or page link you paste. Pages it read appear in the
+sources list under the answer.
