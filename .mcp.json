@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "india-stack": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "git+https://github.com/rehan1020/MCP-India-Stack@01e245536fce79f4ee3ad1859685c00d52dc89c1",
+        "mcp-india-stack"
+      ],
+      "env": {
+        "MCP_INDIA_STACK_NO_AUTO_UPDATE": "1"
+      }
+    }
+  }
+}
