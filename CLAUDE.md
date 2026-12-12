@@ -52,3 +52,33 @@ version is in `.claude/skills/fable-mode/SKILL.md`. Load it for any multi-step t
 6. **Report clearly.** Lead with the result. Write for a reader who has not seen your work.
 7. **Calibrate.** Answer simple questions directly. Do routine, safe steps without asking. Confirm
    first before risky or destructive actions.
+
+## Claude Code tools for Indian data (local use only)
+
+Two free, MIT-licensed open-source tools are set up for Claude Code sessions in this repo. Neither
+is part of the deployed app: Vercel builds only the Vite app and `api/`, and never reads
+`.claude/` or `.mcp.json`.
+
+- **bharat-courts** (skill in `.claude/skills/bharat-courts/`, adapted from
+  [iamshouvikmitra/bharat-courts](https://github.com/iamshouvikmitra/bharat-courts) v0.6.0, MIT
+  licence kept next to it). A Python library for Supreme Court and High Court judgments (the
+  1950-onwards AWS Open Data archive), eCourts case status, orders and cause lists across the
+  25 High Courts and district courts. Enable it with
+  `pip install "bharat-courts[archive]==0.6.0"` (add `cli` for the command-line tool), Python 3.11+.
+  **Automated CAPTCHA solving is switched off here:** never install the `ocr` or `onnx` extras,
+  set `BHARAT_COURTS_CAPTCHA_SOLVER`, or write a custom solver. CAPTCHA-gated portal calls are for
+  the advocate to run in their own terminal. The library talks only to the official court sites
+  and the public AWS S3 archive (DuckDB also downloads its `httpfs` extension once). It turns off
+  TLS certificate checks for the court portals, so send them only the case details a search needs.
+- **india-stack MCP server** (`.mcp.json`, from
+  [rehan1020/MCP-India-Stack](https://github.com/rehan1020/MCP-India-Stack), pinned to commit
+  `01e2455`, v0.8.1). Offline checks and lookups: GSTIN, PAN, IFSC, pincode, HSN/SAC, CIN, DIN,
+  Aadhaar checksum, CNR decoding, plus tax, court-fee, stamp-duty and limitation calculators. It
+  runs locally over stdio. Needs [uv](https://docs.astral.sh/uv/) (for `uvx`) and git. Claude Code
+  asks each person to approve the project's MCP server the first time; run `/mcp` to check it.
+  Leave `MCP_INDIA_STACK_LIVE_LOOKUP` unset so lookups stay offline. Only the two stock-price tools
+  go online (to Yahoo Finance); don't use them for client work.
+- **Verification rule still applies.** The india-stack legal tools (section lookups, IPC-BNS
+  crosswalk, limitation, court fee, stamp duty) come from bundled tables that can be out of date.
+  Treat every figure or section text from them as a lead to verify against the bare act, the
+  state schedule or the Legal Data Hunter tools, or mark it [VERIFY]. Never cite them as authority.

@@ -51,3 +51,11 @@ management). Install them in Claude Code on any computer with:
 `/plugin install indian-advocate-suite --marketplace dharmaforindia/Ask-DHARMA-AI`
 
 See [ADVOCATE-SUITE.md](ADVOCATE-SUITE.md) for the Claude app and other install options.
+
+## Claude Code tools for Indian data
+
+Claude Code sessions in this repository can also use two free open-source tools: the
+`bharat-courts` skill (court judgments, case status and cause lists; automated CAPTCHA solving is
+off) and the `india-stack` MCP server (offline GSTIN, PAN, IFSC and other checks). They are not
+part of the deployed site. See the "Claude Code tools for Indian data" section of
+[CLAUDE.md](CLAUDE.md) for what each does and how to enable it.
