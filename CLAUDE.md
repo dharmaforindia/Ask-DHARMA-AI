@@ -21,6 +21,13 @@ It is a React 18 + TypeScript + Vite + Tailwind app.
   (runs `tsc` and then `vite build`).
 - `GEMINI_API_KEY` goes in `.env.local` for local work and in Vercel's environment variables for
   deploys (`API_KEY` also works). Never commit it, and never send it to the browser.
+- Optional backup model: when `LLM_FALLBACK_ENABLED=true` and `LLM_FALLBACK_BASE_URL` and
+  `LLM_FALLBACK_API_KEY` are set, `api/gemini.ts` answers text chat through any OpenAI-compatible
+  endpoint (documented with a self-hosted FreeLLMAPI router) when Gemini fails before its first
+  chunk with a rate limit, quota or server error. Unset means off, and Gemini behaves as before.
+  It never gets attachments, has no web search, and its replies carry a notice. The setup steps
+  and the terms and privacy caveats are in README.md ("Optional backup model"). Keep the key
+  server-side like the Gemini key.
 
 ## Legal work: the advocate suite
 
