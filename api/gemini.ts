@@ -160,6 +160,173 @@ function readHistory(value: unknown): HistoryEntry[] {
   });
 }
 
+// --- Optional backup model ---
+//
+// When Gemini is busy or down (rate limit, quota, server error), text chat can be answered by a
+// backup model behind any OpenAI-compatible endpoint: a self-hosted router such as FreeLLMAPI or
+// OmniRoute, or one provider's own API. It is off unless these are set on the server:
+//   LLM_FALLBACK_ENABLED=true     the one switch for both backups
+//   LLM_FALLBACK_BASE_URL         e.g. https://router.example.com/v1 (https, or http on localhost)
+//   LLM_FALLBACK_API_KEY          the router's or provider's key
+//   LLM_FALLBACK_MODEL            optional, default "auto" (the router picks from its chain)
+// A second backup, tried when the first one fails, takes the same three settings with
+// LLM_FALLBACK_2_ in place of LLM_FALLBACK_ (for example FreeLLMAPI first, OmniRoute second).
+// Gemini is always tried first. The backups never see attachments, are not used for document
+// scans, read-aloud or voice, and have no web search, so their replies say so.
+
+type BackupModel = { name: string; baseUrl: string; apiKey: string; model: string };
+
+const BACKUP_TIMEOUT_MS = 45000;
+const BACKUP_NOTICE =
+  "_Answered by the backup model because the main model is busy. Live search is off for this reply, so check every citation before you rely on it._\n\n";
+const BACKUP_INSTRUCTION =
+  "\nBACKUP MODE: You have no web search or document tools for this reply. Do not invent case names, citations, section numbers or dates. If you are not certain an authority exists and says what you state, mark it [VERIFY].";
+
+function readBackupModel(prefix: string, required: boolean): BackupModel | null {
+  const baseUrl = (process.env[`${prefix}BASE_URL`] || "").trim().replace(/\/+$/, "");
+  const apiKey = (process.env[`${prefix}API_KEY`] || "").trim();
+  const model = (process.env[`${prefix}MODEL`] || "").trim() || "auto";
+  if (!baseUrl && !apiKey && !required) return null;
+  if (!baseUrl || !apiKey) {
+    console.error(`LLM_FALLBACK_ENABLED is true, but ${prefix}BASE_URL or ${prefix}API_KEY is missing.`);
+    return null;
+  }
+  let url: URL;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    console.error(`${prefix}BASE_URL is not a valid URL.`);
+    return null;
+  }
+  const isLocal = url.hostname === "localhost" || url.hostname === "127.0.0.1";
+  if (url.protocol !== "https:" && !(isLocal && url.protocol === "http:")) {
+    // The key and every question travel to this address, so plain http is refused.
+    console.error(`${prefix}BASE_URL must use https.`);
+    return null;
+  }
+  return { name: prefix.slice(0, -1), baseUrl, apiKey, model };
+}
+
+// The backups to try, in order. Empty when the switch is off or nothing usable is set.
+function getBackupModels(): BackupModel[] {
+  if (process.env.LLM_FALLBACK_ENABLED !== "true") return [];
+  return [readBackupModel("LLM_FALLBACK_", true), readBackupModel("LLM_FALLBACK_2_", false)]
+    .filter((backup): backup is BackupModel => backup !== null);
+}
+
+function describeError(err: unknown): string {
+  const status = (err as { status?: unknown })?.status;
+  return typeof status === "number" ? `status ${status}` : "no status";
+}
+
+// Rate limits, exhausted quota, server errors and network failures are worth a second try
+// elsewhere. Bad input (400) or a rejected key (401/403) would fail the same way, or needs fixing.
+function isRetryableGeminiError(err: unknown): boolean {
+  if (err instanceof BadRequest) return false;
+  const status = (err as { status?: unknown })?.status;
+  if (typeof status !== "number") return true;
+  return status === 408 || status === 429 || status >= 500;
+}
+
+function toBackupMessages(instruction: string, history: HistoryEntry[], query: string) {
+  const messages: { role: "system" | "user" | "assistant"; content: string }[] = [
+    { role: "system", content: instruction + BACKUP_INSTRUCTION },
+  ];
+  for (const entry of history) {
+    // Files in earlier turns cannot be sent to the backup model; their text still goes.
+    const text = entry.parts.map(part => ("text" in part ? part.text : "[file not shown]")).join("\n").trim();
+    if (text) messages.push({ role: entry.role === "model" ? "assistant" : "user", content: text });
+  }
+  messages.push({ role: "user", content: query });
+  return messages;
+}
+
+// Same newline-delimited JSON stream as the Gemini path, with a notice first and no sources.
+// Each backup is tried in turn until one starts a reply; all share one time limit.
+async function backupChat(backups: BackupModel[], instruction: string, history: HistoryEntry[], query: string): Promise<Response> {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), BACKUP_TIMEOUT_MS);
+  const messages = toBackupMessages(instruction, history, query);
+  let upstream: Response | null = null;
+  let lastError: unknown = null;
+  for (const backup of backups) {
+    try {
+      const res = await fetch(`${backup.baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${backup.apiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({ model: backup.model, messages, stream: true }),
+        signal: abort.signal,
+      });
+      if (res.ok && res.body) {
+        upstream = res;
+        break;
+      }
+      res.body?.cancel().catch(() => {});
+      lastError = new Error(`${backup.name} returned ${res.status}`);
+    } catch (err) {
+      lastError = err;
+    }
+    console.warn(`Backup ${backup.name} failed: ${lastError instanceof Error ? lastError.message : lastError}`);
+    if (abort.signal.aborted) break;
+  }
+  if (!upstream || !upstream.body) {
+    clearTimeout(timer);
+    throw lastError instanceof Error ? lastError : new Error("No backup model answered");
+  }
+
+  const reader = upstream.body.getReader();
+  const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
+  const send = (controller: ReadableStreamDefaultController<Uint8Array>, data: unknown) =>
+    controller.enqueue(encoder.encode(JSON.stringify(data) + "\n"));
+
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      async start(controller) {
+        send(controller, { text: BACKUP_NOTICE });
+        let buffered = "";
+        let finished = false;
+        // Server-sent events: "data: {json}" lines, ending with "data: [DONE]".
+        const handleLine = (rawLine: string) => {
+          const line = rawLine.trim();
+          if (!line.startsWith("data:")) return;
+          const data = line.slice(5).trim();
+          if (data === "[DONE]") {
+            finished = true;
+            return;
+          }
+          const event = JSON.parse(data);
+          if (event.error) throw new Error("Backup model sent an error");
+          const text = event.choices?.[0]?.delta?.content;
+          if (typeof text === "string" && text) send(controller, { text });
+        };
+        try {
+          while (!finished) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffered += decoder.decode(value, { stream: true });
+            let newline;
+            while (!finished && (newline = buffered.indexOf("\n")) >= 0) {
+              handleLine(buffered.slice(0, newline));
+              buffered = buffered.slice(newline + 1);
+            }
+          }
+          if (!finished) handleLine(buffered + decoder.decode());
+          send(controller, { done: true, groundingUrls: [] });
+        } catch (err) {
+          console.error("Backup model stream failed", err);
+          send(controller, { error: "The reply was interrupted." });
+        } finally {
+          clearTimeout(timer);
+          reader.cancel().catch(() => {});
+        }
+        controller.close();
+      },
+    }),
+    { headers: { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store" } }
+  );
+}
+
 // --- Actions ---
 
 // Streams the reply as newline-delimited JSON: {"text": "..."} lines, then
@@ -201,8 +368,17 @@ async function chat(body: any): Promise<Response> {
     ? [...files.map(file => ({ inlineData: file })), { text: query }]
     : query;
 
-  // Errors before the first chunk (bad key, quota, invalid input) surface here, as a 502.
-  const stream = await session.sendMessageStream({ message });
+  // Errors before the first chunk (bad key, quota, invalid input) surface here, as a 502,
+  // unless the optional backup model is switched on and the error is one it can cover.
+  let stream: Awaited<ReturnType<typeof session.sendMessageStream>>;
+  try {
+    stream = await session.sendMessageStream({ message });
+  } catch (err) {
+    const backups = getBackupModels();
+    if (backups.length === 0 || files.length > 0 || !isRetryableGeminiError(err)) throw err;
+    console.warn(`Gemini chat failed (${describeError(err)}); answering with the backup model.`);
+    return backupChat(backups, instruction, history, query);
+  }
 
   const encoder = new TextEncoder();
   const send = (controller: ReadableStreamDefaultController<Uint8Array>, data: unknown) =>
