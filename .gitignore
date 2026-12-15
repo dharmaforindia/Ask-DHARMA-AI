@@ -11,6 +11,8 @@ node_modules
 dist
 dist-ssr
 *.local
+# API keys: the design skill reads .claude/skills/design/.env
+.env
 
 # Editor directories and files
 .vscode/*
