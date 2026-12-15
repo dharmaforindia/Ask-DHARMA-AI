@@ -34,8 +34,14 @@ To deploy on Vercel:
 1. In the Vercel project, open **Settings → Environment Variables**.
 2. Add `GEMINI_API_KEY` with your Gemini API key, for the **Production** and **Preview**
    environments. (`API_KEY` also works.)
-3. Redeploy. If the key is missing, the app shows its usual error message and the function log
-   says "GEMINI_API_KEY is missing".
+3. Redeploy. If the key is missing, the chat shows a notice that the AI service is not switched
+   on yet, and the function log says "GEMINI_API_KEY is not set on the server". Opening
+   `/api/gemini` in a browser shows `{"ready":true}` once the key is in place (it never shows
+   the key).
+
+Get a key at Google AI Studio (aistudio.google.com, **Get API key**). On a free-tier key, deep
+reasoning and document analysis use the Pro model only where Google gives that key Pro quota;
+otherwise they answer with the chat model instead of failing.
 
 Anyone who uses the site can still send requests through `/api/gemini`, so set a usage quota or
 a budget alert on the key in the Google Cloud console. If the key was ever built into an earlier

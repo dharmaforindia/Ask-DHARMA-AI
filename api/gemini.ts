@@ -228,6 +228,14 @@ function isRetryableGeminiError(err: unknown): boolean {
   return status === 408 || status === 429 || status >= 500;
 }
 
+// Gemini's free tier gives some keys no quota for the Pro model (it answers 429 with a limit of
+// 0), and a model can be withdrawn (404). Deep reasoning and document analysis then retry on the
+// chat model, so those features still answer instead of failing.
+function shouldRetryOnChatModel(err: unknown): boolean {
+  const status = (err as { status?: unknown })?.status;
+  return status === 429 || status === 404;
+}
+
 function toBackupMessages(instruction: string, history: HistoryEntry[], query: string) {
   const messages: { role: "system" | "user" | "assistant"; content: string }[] = [
     { role: "system", content: instruction + BACKUP_INSTRUCTION },
@@ -358,21 +366,26 @@ async function chat(body: any): Promise<Response> {
   // gemini-3.1-pro-preview offers, matching the old maximum budget.
   if (useReasoning) config.thinkingConfig = { thinkingLevel: ThinkingLevel.HIGH };
 
-  const session = createClient().chats.create({
-    model: useReasoning ? MODELS.reasoning : MODELS.chat,
-    config,
-    history,
-  });
-
   const message = files.length > 0
     ? [...files.map(file => ({ inlineData: file })), { text: query }]
     : query;
 
+  const startStream = (model: string, modelConfig: any) =>
+    createClient().chats.create({ model, config: modelConfig, history }).sendMessageStream({ message });
+
   // Errors before the first chunk (bad key, quota, invalid input) surface here, as a 502,
   // unless the optional backup model is switched on and the error is one it can cover.
-  let stream: Awaited<ReturnType<typeof session.sendMessageStream>>;
+  let stream: Awaited<ReturnType<typeof startStream>>;
   try {
-    stream = await session.sendMessageStream({ message });
+    try {
+      stream = await startStream(useReasoning ? MODELS.reasoning : MODELS.chat, config);
+    } catch (err) {
+      if (!useReasoning || !shouldRetryOnChatModel(err)) throw err;
+      console.warn(`Deep reasoning model failed (${describeError(err)}); answering with the chat model.`);
+      const chatConfig: any = { systemInstruction: instruction };
+      if (config.tools) chatConfig.tools = [{ googleSearch: {} }, { urlContext: {} }];
+      stream = await startStream(MODELS.chat, chatConfig);
+    }
   } catch (err) {
     const backups = getBackupModels();
     if (backups.length === 0 || files.length > 0 || !isRetryableGeminiError(err)) throw err;
@@ -421,8 +434,8 @@ async function chat(body: any): Promise<Response> {
 async function analyze(body: any): Promise<Response> {
   const file = readFile(body.file);
   const prompt = readText(body.prompt, "prompt");
-  const response = await createClient().models.generateContent({
-    model: MODELS.analyze,
+  const request = (model: string) => createClient().models.generateContent({
+    model,
     contents: {
       parts: [
         { inlineData: file },
@@ -431,6 +444,14 @@ async function analyze(body: any): Promise<Response> {
     },
     config: { systemInstruction: SYSTEM_INSTRUCTION },
   });
+  let response: Awaited<ReturnType<typeof request>>;
+  try {
+    response = await request(MODELS.analyze);
+  } catch (err) {
+    if (!shouldRetryOnChatModel(err)) throw err;
+    console.warn(`Document analysis model failed (${describeError(err)}); using the chat model.`);
+    response = await request(MODELS.chat);
+  }
   return json(200, { text: response.text || "" });
 }
 
@@ -533,11 +554,17 @@ async function liveToken(body: any): Promise<Response> {
   return json(200, { token: token.name, model: MODELS.live });
 }
 
+// GET /api/gemini says whether the AI service is switched on, so the page can tell visitors
+// plainly instead of failing on their first question. It never reveals the key.
+export async function GET(): Promise<Response> {
+  return json(200, { ready: Boolean(getApiKey()) });
+}
+
 export async function POST(request: Request): Promise<Response> {
   if (!isAllowedOrigin(request)) return json(403, { error: "Requests from other sites are not allowed." });
   if (!getApiKey()) {
     console.error("GEMINI_API_KEY is not set on the server.");
-    return json(500, { error: "The server is not configured: GEMINI_API_KEY is missing." });
+    return json(503, { error: "The server is not configured: GEMINI_API_KEY is missing.", code: "not_configured" });
   }
 
   let body: any;

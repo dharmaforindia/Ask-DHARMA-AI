@@ -21,6 +21,8 @@ const AuthScreen: React.FC<Props> = ({ onLogin, selectedLanguage, onLanguageChan
   
   // Detect if Firebase is actually configured or using placeholders
   const isFirebaseConfigured = firebaseConfig.apiKey && !firebaseConfig.apiKey.includes("YOUR_");
+  // The Firebase setup panel is a developer tool. Public visitors never need it.
+  const isLocalDev = ['localhost', '127.0.0.1'].includes(window.location.hostname);
 
   const handleGoogleLogin = async () => {
     if (!isFirebaseConfigured || !auth || !googleProvider) {
@@ -181,7 +183,7 @@ const AuthScreen: React.FC<Props> = ({ onLogin, selectedLanguage, onLanguageChan
                      <path strokeLinecap="round" strokeLinejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" />
                    </svg>
                 </button>
-                <div className="text-center">
+                {isLocalDev && <div className="text-center">
                    <p className="text-[10px] text-gray-400 mb-1">Developer?</p>
                    <button 
                       onClick={() => setShowConfig(true)}
@@ -189,7 +191,7 @@ const AuthScreen: React.FC<Props> = ({ onLogin, selectedLanguage, onLanguageChan
                    >
                       Setup Firebase Keys
                    </button>
-                </div>
+                </div>}
               </>
             ) : (
               <>
