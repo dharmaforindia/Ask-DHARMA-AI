@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Message, Sender, ChatSession, Language, Attachment } from '../types';
-import { sendLegalQuery, transcribeAudio, generateSpeech } from '../services/geminiService';
+import { sendLegalQuery, transcribeAudio, generateSpeech, isServiceReady, NOT_CONFIGURED_MESSAGE } from '../services/geminiService';
 import { fileToAttachment } from '../services/fileUpload';
 import { Document, Packer, Paragraph, TextRun, HeadingLevel, AlignmentType } from "docx";
 import DharmaLogo from './DharmaLogo';
@@ -150,6 +150,14 @@ const ChatInterface: React.FC<Props> = ({ session, onUpdateSession, language, us
   
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const [serviceReady, setServiceReady] = useState(true);
+
+  // Tell visitors up front when the AI service is not switched on, instead of after a question.
+  useEffect(() => {
+    let active = true;
+    isServiceReady().then(ready => { if (active) setServiceReady(ready); });
+    return () => { active = false; };
+  }, []);
 
   // Switching to another session: reset everything that belongs to the old one.
   // This must not run on every message change, or it would hide the loading indicator
@@ -667,6 +675,12 @@ const ChatInterface: React.FC<Props> = ({ session, onUpdateSession, language, us
   return (
     <div className="flex flex-col h-full bg-gray-50 dark:bg-black md:bg-white md:dark:bg-neutral-900 md:rounded-xl md:border border-gray-200 dark:border-neutral-800 overflow-hidden shadow-sm md:shadow-2xl relative transition-colors duration-300">
       
+      {!serviceReady && (
+        <div role="status" className="px-4 py-2 text-xs md:text-sm text-center font-medium bg-amber-50 text-amber-800 border-b border-amber-200 dark:bg-amber-900/20 dark:text-amber-300 dark:border-amber-900/40">
+          {NOT_CONFIGURED_MESSAGE}
+        </div>
+      )}
+
       {/* Messages Area */}
       <div className="flex-1 overflow-y-auto p-3 md:p-6 space-y-5 md:space-y-8 bg-gray-50 dark:bg-black md:bg-white md:dark:bg-neutral-900 scrollbar-hide transition-colors duration-300">
         <div className="max-w-3xl mx-auto space-y-6">

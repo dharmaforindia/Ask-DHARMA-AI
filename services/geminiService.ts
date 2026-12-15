@@ -13,6 +13,34 @@ export const FILE_TOO_LARGE_MESSAGE =
 
 const CHAT_ERROR_MESSAGE = "An error occurred while consulting DHARMA. Please try again.";
 
+export const NOT_CONFIGURED_MESSAGE =
+  "DHARMA's AI service is not switched on yet, so it cannot answer right now. Please try again a little later.";
+
+class NotConfiguredError extends Error {}
+
+// The server answers 503 with code "not_configured" when the site has no Gemini key yet.
+const checkResponse = async (response: Response) => {
+  if (response.ok) return;
+  if (response.status === 503) {
+    const data = await response.clone().json().catch(() => null);
+    if (data?.code === "not_configured") throw new NotConfiguredError();
+  }
+  throw new Error(`Server returned ${response.status}`);
+};
+
+// True when the server has its AI key. A network failure counts as ready, so a passing
+// problem never shows the "not switched on" notice.
+export const isServiceReady = async (): Promise<boolean> => {
+  try {
+    const response = await fetch(API_URL, { method: "GET" });
+    if (!response.ok) return true;
+    const data = await response.json();
+    return data?.ready !== false;
+  } catch {
+    return true;
+  }
+};
+
 const byteSize = (text: string) => new Blob([text]).size;
 
 const post = (body: string, signal?: AbortSignal) =>
@@ -70,9 +98,8 @@ export const sendLegalQuery = async (
 
   try {
     const response = await post(body);
-    if (!response.ok || !response.body) {
-      throw new Error(`Server returned ${response.status}`);
-    }
+    await checkResponse(response);
+    if (!response.body) throw new Error("The server sent no reply");
 
     // The server streams newline-delimited JSON: {"text"} pieces, then {"done", "groundingUrls"}.
     const reader = response.body.getReader();
@@ -108,6 +135,7 @@ export const sendLegalQuery = async (
     if (failed) throw new Error("The reply stream was interrupted");
     return { text: fullText || "I apologize, I could not generate a response.", groundingUrls };
   } catch (error) {
+    if (error instanceof NotConfiguredError) return { text: NOT_CONFIGURED_MESSAGE, groundingUrls: [] };
     console.error("Gemini API Error:", error);
     return { text: CHAT_ERROR_MESSAGE, groundingUrls: [] };
   }
@@ -124,10 +152,11 @@ export const analyzeLegalDocument = async (
 
   try {
     const response = await post(body);
-    if (!response.ok) throw new Error(`Server returned ${response.status}`);
+    await checkResponse(response);
     const result = await response.json();
     return result.text || "Could not analyze the document.";
   } catch (error) {
+    if (error instanceof NotConfiguredError) return NOT_CONFIGURED_MESSAGE;
     console.error("Document Analysis Error:", error);
     return "Failed to analyze document. Please ensure the file is clear and supported.";
   }
